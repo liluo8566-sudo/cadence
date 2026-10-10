@@ -41,6 +41,8 @@ struct CalRead: ParsableCommand {
         for date in targetDates {
             let start = DateUtil.toCoreData(DateUtil.startOfDay(date))
             let end = DateUtil.toCoreData(DateUtil.endOfDay(date))
+            let floatStart = DateUtil.toLocalCoreData(DateUtil.startOfDay(date))
+            let floatEnd = DateUtil.toLocalCoreData(DateUtil.endOfDay(date))
 
             let sql = """
             SELECT ci.summary as summary,
@@ -51,11 +53,16 @@ struct CalRead: ParsableCommand {
                    ci.description as description,
                    loc.title as location,
                    ci.url as url,
-                   ci.UUID as uuid
+                   ci.UUID as uuid,
+                   ci.start_tz as start_tz
             FROM CalendarItem ci
             JOIN Calendar c ON ci.calendar_id = c.ROWID
             LEFT JOIN Location loc ON loc.item_owner_id = ci.ROWID
-            WHERE ci.start_date < \(end) AND (ci.end_date IS NULL OR ci.end_date > \(start))
+            WHERE (
+                (ci.start_tz = '_float' AND ci.start_date < \(floatEnd) AND (ci.end_date IS NULL OR ci.end_date > \(floatStart)))
+                OR
+                (ci.start_tz IS NOT '_float' AND ci.start_date < \(end) AND (ci.end_date IS NULL OR ci.end_date > \(start)))
+              )
               AND ci.hidden = 0
               AND c.title NOT IN ('Birthdays', 'Facebook Birthdays')
             ORDER BY ci.start_date ASC
@@ -72,11 +79,9 @@ struct CalRead: ParsableCommand {
             return seen.insert(uuid).inserted
         }
 
-        // Sort by start_date
+        // Sort by true instant (floating rows corrected, absolute rows as-is)
         let sorted = deduped.sorted { a, b in
-            let aStart = (a["start_date"] as? Double) ?? 0
-            let bStart = (b["start_date"] as? Double) ?? 0
-            return aStart < bStart
+            trueStart(a) < trueStart(b)
         }
 
         if human && !json {
@@ -86,14 +91,29 @@ struct CalRead: ParsableCommand {
         }
     }
 
+    // Floating rows (start_tz = '_float') store the raw local wall-clock reading as if it
+    // were UTC; correct it back to a true absolute Date before using it for anything.
+    func isFloating(_ row: [String: Any?]) -> Bool {
+        (row["start_tz"] as? String) == "_float"
+    }
+
+    func trueDate(_ row: [String: Any?], _ key: String) -> Date? {
+        guard let ts = row[key] as? Double else { return nil }
+        return isFloating(row) ? DateUtil.fromLocalCoreData(ts) : DateUtil.fromCoreData(ts)
+    }
+
+    func trueStart(_ row: [String: Any?]) -> Date {
+        trueDate(row, "start_date") ?? Date.distantPast
+    }
+
     func eventToDict(_ row: [String: Any?]) -> [String: Any] {
         var out: [String: Any] = [:]
         if let s = row["summary"] as? String { out["title"] = s }
-        if let ts = row["start_date"] as? Double {
-            out["start"] = DateUtil.formatISO(DateUtil.fromCoreData(ts))
+        if let d = trueDate(row, "start_date") {
+            out["start"] = DateUtil.formatISO(d)
         }
-        if let ts = row["end_date"] as? Double {
-            out["end"] = DateUtil.formatISO(DateUtil.fromCoreData(ts))
+        if let d = trueDate(row, "end_date") {
+            out["end"] = DateUtil.formatISO(d)
         }
         if let ad = row["all_day"] as? Int64 { out["all_day"] = ad != 0 }
         if let cal = row["calendar_name"] as? String { out["calendar"] = cal }
@@ -118,8 +138,7 @@ struct CalRead: ParsableCommand {
         var groupOrder: [String] = []
 
         for row in rows {
-            let ts = row["start_date"] as? Double ?? 0
-            let date = DateUtil.fromCoreData(ts)
+            let date = trueDate(row, "start_date") ?? Date.distantPast
             let key = DateUtil.formatDate(date)
             if groupMap[key] == nil {
                 groupMap[key] = []
@@ -140,11 +159,11 @@ struct CalRead: ParsableCommand {
                     print("  [all-day] \(title)  [\(cal)]")
                 } else {
                     var timeStr = ""
-                    if let ts = event["start_date"] as? Double {
-                        timeStr = DateUtil.formatHuman(DateUtil.fromCoreData(ts))
+                    if let d = trueDate(event, "start_date") {
+                        timeStr = DateUtil.formatHuman(d)
                     }
-                    if let ts = event["end_date"] as? Double {
-                        timeStr += "-" + DateUtil.formatHuman(DateUtil.fromCoreData(ts))
+                    if let d = trueDate(event, "end_date") {
+                        timeStr += "-" + DateUtil.formatHuman(d)
                     }
                     print("  \(timeStr)  \(title)  [\(cal)]")
                 }

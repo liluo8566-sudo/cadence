@@ -19,15 +19,18 @@ enum DateUtil {
         date.timeIntervalSinceReferenceDate
     }
 
-    // Reminders stores ZDUEDATE/ZSTARTDATE as floating local wall-clock time:
-    // the raw timestamp is the local (Melbourne) clock reading, encoded as if it were UTC.
-    // fromCoreData()/formatISO() alone would double-count the Melbourne offset.
-    // This corrects a raw CoreData timestamp back to a true absolute Date before formatting.
-    static func formatISOFromLocalCoreData(_ ts: Double) -> String {
+    // Reminders stores ZDUEDATE/ZSTARTDATE (and floating Calendar events, start_tz = '_float')
+    // as floating local wall-clock time: the raw timestamp is the local (Melbourne) clock
+    // reading, encoded as if it were UTC. fromCoreData() alone would double-count the
+    // Melbourne offset. This corrects a raw CoreData timestamp back to a true absolute Date.
+    static func fromLocalCoreData(_ ts: Double) -> Date {
         let rawDate = fromCoreData(ts)
         let offset = melbourneTZ.secondsFromGMT(for: rawDate)
-        let corrected = rawDate.addingTimeInterval(-Double(offset))
-        return formatISO(corrected)
+        return rawDate.addingTimeInterval(-Double(offset))
+    }
+
+    static func formatISOFromLocalCoreData(_ ts: Double) -> String {
+        formatISO(fromLocalCoreData(ts))
     }
 
     // Inverse of formatISOFromLocalCoreData: given a true absolute Date, produce the
